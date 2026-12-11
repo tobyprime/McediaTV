@@ -8,7 +8,7 @@ import java.time.format.DateTimeFormatter
 
 plugins {
     id 'maven-publish'
-    id 'net.fabricmc.fabric-loom' version '1.15-SNAPSHOT'
+    id 'net.fabricmc.fabric-loom' version '1.15.5'
     id 'com.modrinth.minotaur' version '2.+'
 }
 
@@ -197,6 +197,7 @@ processResources {
     inputs.property 'minecraft_version', mcVersion
     inputs.property 'minecraft_version_range', project.findProperty('minecraft_version_range') ?: mcVersion
     inputs.property 'loader_version', loaderVersion
+    inputs.property 'mcedia_core_version', rootProject.property('mcedia_core_version').toString()
     filteringCharset 'UTF-8'
 
     filesMatching('fabric.mod.json') {
@@ -204,7 +205,8 @@ processResources {
             version: project.version,
             minecraft_version: mcVersion,
             minecraft_version_range: project.findProperty('minecraft_version_range') ?: mcVersion,
-            loader_version: loaderVersion
+            loader_version: loaderVersion,
+            mcedia_core_version: rootProject.property('mcedia_core_version').toString()
         )
     }
 }

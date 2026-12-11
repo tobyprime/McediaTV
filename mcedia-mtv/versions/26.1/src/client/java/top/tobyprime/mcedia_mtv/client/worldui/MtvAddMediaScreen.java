@@ -60,6 +60,13 @@ public final class MtvAddMediaScreen extends Screen {
     }
 
     @Override
+    public void removed() {
+        // Stop the debounced URL resolution and drop late resolver callbacks once closed.
+        model.close();
+        super.removed();
+    }
+
+    @Override
     public void tick() {
         super.tick();
         boolean enabled = model.canConfirm();

@@ -13,6 +13,12 @@ public final class ClientChannelPlaybackManager {
     private static final ClientChannelPlaybackManager INSTANCE = new ClientChannelPlaybackManager();
 
     private final Map<String, ClientChannelSession> sessions = new ConcurrentHashMap<>();
+    /**
+     * Set while the connection is being torn down (disconnect or server switch):
+     * consumers still give back their references so counts stay exact, but no
+     * unsubscribe packets go to a connection that is closing or already new.
+     */
+    private volatile boolean tearingDown;
 
     private ClientChannelPlaybackManager() {
     }
@@ -88,26 +94,46 @@ public final class ClientChannelPlaybackManager {
         }
         session.detach();
         LOGGER.info("Detached MTV channel session: channel={}, unused={}", channelId, session.isUnused());
-        if (session.isUnused()) {
-            MtvChannelUnsubscribeSender.send(new MtvChannelSubscriptionRequest(channelId));
-            session.destroy();
-            sessions.remove(channelId);
-        }
+        releaseIfUnused(channelId, session);
     }
 
+    /**
+     * Same reference release as {@link #detach(String)} for a consumer that was
+     * powered off. The last reference also destroys the session: keeping an idle
+     * session would leak its player host until the next disconnect.
+     */
     public void detachForPowerOff(String channelId) {
         if (channelId == null || channelId.isBlank()) {
             return;
         }
         var session = sessions.get(channelId);
         if (session == null) {
+            LOGGER.warn("Ignored MTV channel power-off detach without session: channel={}", channelId);
             return;
         }
         session.detach();
-        if (session.isUnused()) {
-            MtvChannelUnsubscribeSender.send(new MtvChannelSubscriptionRequest(channelId));
-            session.suspend();
+        LOGGER.info("Detached MTV channel session for power-off: channel={}, unused={}", channelId, session.isUnused());
+        releaseIfUnused(channelId, session);
+    }
+
+    private void releaseIfUnused(String channelId, ClientChannelSession session) {
+        if (!session.isUnused()) {
+            return;
         }
+        if (!tearingDown) {
+            MtvChannelUnsubscribeSender.send(new MtvChannelSubscriptionRequest(channelId));
+        }
+        session.destroy();
+        sessions.remove(channelId, session);
+    }
+
+    /** Suppresses unsubscribe packets until {@link #clear()} finishes the teardown. */
+    public void beginTeardown() {
+        tearingDown = true;
+    }
+
+    public int sessionCount() {
+        return sessions.size();
     }
 
     public void onClientTick(Minecraft client) {
@@ -127,10 +153,14 @@ public final class ClientChannelPlaybackManager {
 
     public void clear() {
         LOGGER.info("Clearing MTV channel sessions: count={}", sessions.size());
-        for (var session : sessions.values()) {
-            session.destroy();
+        try {
+            for (var session : sessions.values()) {
+                session.destroy();
+            }
+            sessions.clear();
+        } finally {
+            tearingDown = false;
         }
-        sessions.clear();
         LOGGER.info("Cleared MTV channel sessions");
     }
 }

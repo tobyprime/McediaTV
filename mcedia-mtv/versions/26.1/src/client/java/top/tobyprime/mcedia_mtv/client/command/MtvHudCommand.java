@@ -7,6 +7,7 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.minecraft.network.chat.Component;
 import top.tobyprime.mcedia_mtv.client.HudChannelPlayer;
+import top.tobyprime.mcedia_mtv.client.MtvNativeRuntimePrompt;
 
 public final class MtvHudCommand {
     private MtvHudCommand() {
@@ -14,7 +15,7 @@ public final class MtvHudCommand {
 
     public static void register() {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
-            var hud = buildHudCommand();
+            var hud = buildHudCommand("hud");
             var mcedia = dispatcher.getRoot().getChild("mcedia");
             if (mcedia != null) {
                 var mtv = mcedia.getChild("mtv");
@@ -27,11 +28,13 @@ public final class MtvHudCommand {
                 dispatcher.register(net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal("mcedia")
                         .then(net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal("mtv").then(hud)));
             }
+            // Short alias so chat hints can point at a single, memorable command.
+            dispatcher.register(buildHudCommand("mtvhud"));
         });
     }
 
-    private static LiteralArgumentBuilder<FabricClientCommandSource> buildHudCommand() {
-        var hud = net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal("hud");
+    private static LiteralArgumentBuilder<FabricClientCommandSource> buildHudCommand(String name) {
+        var hud = net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal(name);
 
         hud.then(net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal("status")
                 .executes(ctx -> status(ctx.getSource())));
@@ -59,6 +62,8 @@ public final class MtvHudCommand {
         screen.then(size);
 
         hud.then(screen);
+        hud.then(net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal("runtime")
+                .executes(ctx -> openRuntime()));
         return hud;
     }
 
@@ -75,6 +80,12 @@ public final class MtvHudCommand {
         } else {
             source.sendFeedback(Component.literal("HUD not subscribed to any channel"));
         }
+        return Command.SINGLE_SUCCESS;
+    }
+
+    private static int openRuntime() {
+        // Opened from the client tick once the chat screen that ran the command has closed.
+        MtvNativeRuntimePrompt.getInstance().requestScreen();
         return Command.SINGLE_SUCCESS;
     }
 

@@ -120,4 +120,21 @@ class WorldUiPresentationStateTest {
     private static WorldUiInteractionState.Target target() {
         return new WorldUiInteractionState.Target(UUID.randomUUID(), "screen_0", "self:test", 4L);
     }
+
+    @Test
+    void hasActiveUiOnlyWhileSomethingCanBeDrawn() {
+        var state = new WorldUiPresentationState();
+        var target = new WorldUiInteractionState.Target(UUID.randomUUID(), "screen_0", "self:test", 0L);
+        assertFalse(state.hasActiveUi());
+
+        state.update(target, 0.5F, 0.5F);
+        assertTrue(state.hasActiveUi());
+        state.clearHover();
+        assertFalse(state.hasActiveUi());
+
+        state.expand(target);
+        assertTrue(state.hasActiveUi());
+        state.collapse();
+        assertFalse(state.hasActiveUi());
+    }
 }
