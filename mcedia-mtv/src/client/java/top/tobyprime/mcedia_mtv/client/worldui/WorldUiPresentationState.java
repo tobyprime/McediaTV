@@ -75,6 +75,14 @@ public final class WorldUiPresentationState {
         return sameScreen(target, expandedTarget);
     }
 
+    /**
+     * False when no screen can possibly show controls this frame (nothing hovered,
+     * expanded or fading), letting the renderer skip all per-screen UI work.
+     */
+    public boolean hasActiveUi() {
+        return expandedTarget != null || hoveredTarget != null || (fadeTarget != null && hoverFade > 0.0F);
+    }
+
     public boolean shouldRender(WorldUiInteractionState.Target target) {
         if (target == null) {
             return false;
