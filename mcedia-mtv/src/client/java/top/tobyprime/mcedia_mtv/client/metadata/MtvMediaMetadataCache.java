@@ -68,6 +68,16 @@ public final class MtvMediaMetadataCache {
             return CompletableFuture.completedFuture(MtvMediaMetadata.failed(rawUrl == null ? "" : rawUrl.trim(), message(e)));
         }
 
+        MtvMediaMetadata hit;
+        synchronized (lock) {
+            hit = entries.get(normalizedUrl);
+        }
+        if (hit != null) {
+            // The cover cache is cleared on disconnect while metadata survives; re-request the
+            // cover on a hit (O(1) when it is already cached or loading) so it is never lost.
+            prefetchCover(hit);
+            return CompletableFuture.completedFuture(hit);
+        }
         synchronized (lock) {
             MtvMediaMetadata cached = entries.get(normalizedUrl);
             if (cached != null) {

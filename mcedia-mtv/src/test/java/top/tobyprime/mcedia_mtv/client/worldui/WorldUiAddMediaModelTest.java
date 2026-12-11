@@ -22,6 +22,48 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WorldUiAddMediaModelTest {
     @Test
+    void closingCancelsThePendingDebouncedResolution() {
+        var cancelled = new AtomicInteger();
+        var scheduled = new ArrayList<Runnable>();
+        var resolves = new AtomicInteger();
+        var model = new WorldUiAddMediaModel(url -> {
+            resolves.incrementAndGet();
+            return new CompletableFuture<>();
+        }, url -> CompletableFuture.completedFuture(Optional.empty()), task -> {
+            scheduled.add(task);
+            return cancelled::incrementAndGet;
+        });
+
+        model.setInput("https://example.com/video");
+        model.close();
+
+        assertEquals(1, cancelled.get());
+        scheduled.forEach(Runnable::run);
+        assertEquals(0, resolves.get(), "a closed screen must not start resolving");
+        model.setInput("https://example.com/other");
+        assertEquals(1, scheduled.size(), "input after close is ignored");
+    }
+
+    @Test
+    void lateResolverCallbackAfterCloseIsIgnored() {
+        var resolver = new CompletableFuture<MtvMediaMetadata>();
+        var model = new WorldUiAddMediaModel(url -> resolver,
+                url -> CompletableFuture.completedFuture(Optional.empty()),
+                task -> {
+                    task.run();
+                    return WorldUiAddMediaModel.Cancellable.NONE;
+                });
+        model.setInput("https://example.com/video");
+
+        model.close();
+        resolver.complete(new MtvMediaMetadata("https://example.com/video", "title", "", "", "", "", MtvMediaMetadata.Status.RESOLVED, ""));
+
+        assertTrue(model.isClosed());
+        assertFalse(model.canConfirm());
+        assertEquals(null, model.preview());
+    }
+
+    @Test
     void confirmIsDisabledUntilTheLocalResolverReturnsSupportedMetadata() {
         var resolver = new CompletableFuture<MtvMediaMetadata>();
         var model = new WorldUiAddMediaModel(url -> resolver);
