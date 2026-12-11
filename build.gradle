@@ -1,7 +1,7 @@
 plugins {
     id 'maven-publish'
-    id 'net.fabricmc.fabric-loom' version '1.15-SNAPSHOT' apply false
-    id 'net.fabricmc.fabric-loom-remap' version '1.15-SNAPSHOT' apply false
+    id 'net.fabricmc.fabric-loom' version '1.15.5' apply false
+    id 'net.fabricmc.fabric-loom-remap' version '1.15.5' apply false
     id 'io.papermc.paperweight.userdev' version '2.0.0-beta.21' apply false
     id 'xyz.jpenilla.run-paper' version '3.0.2' apply false
 }
@@ -11,6 +11,14 @@ version = findProperty('version') ?: '1.0.0'
 
 subprojects {
     repositories {
+        // Optional override, e.g. -PmcediaCoreRepo=/path/to/Mcedia/publish or an HTTPS Maven URL.
+        def mcediaCoreRepo = rootProject.findProperty('mcediaCoreRepo')?.toString()
+        if (mcediaCoreRepo) {
+            maven {
+                name = 'McediaCoreOverride'
+                url = rootProject.uri(mcediaCoreRepo)
+            }
+        }
         mavenLocal()
         maven {
             name = 'McediaCoreLocal'
