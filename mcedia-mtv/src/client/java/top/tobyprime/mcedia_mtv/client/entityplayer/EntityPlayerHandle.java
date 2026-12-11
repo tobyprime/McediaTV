@@ -1,11 +1,11 @@
 package top.tobyprime.mcedia_mtv.client.entityplayer;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.Display.ItemDisplay;
+import net.minecraft.world.item.component.CustomData;
 import org.joml.Quaternionf;
 import org.joml.Vector3d;
 import org.joml.Vector3f;
@@ -17,8 +17,10 @@ import top.tobyprime.mcedia_core.client.player.MediaPlayerHostManager;
 import top.tobyprime.mcedia_core.client.player.PlayerHost;
 import top.tobyprime.mcedia_core.client.player.ScreenPeripheral.ScreenFillMode;
 import top.tobyprime.mcedia_core.client.player.SpeakerPeripheral;
+import top.tobyprime.mcedia_mtv.client.channel.ChannelAttachment;
 import top.tobyprime.mcedia_mtv.client.channel.ClientChannelPlaybackManager;
 import top.tobyprime.mcedia_mtv.client.channel.ClientChannelSession;
+import top.tobyprime.mcedia_mtv.client.channel.MtvHostGuard;
 import top.tobyprime.mcedia_mtv.client.worldui.WorldUiScreenRaycast;
 
 import java.util.LinkedHashMap;
@@ -36,58 +38,107 @@ public class EntityPlayerHandle {
 
     private final ItemDisplay display;
     private final Map<String, RuntimePeripheralHandle> runtimePeripherals = new LinkedHashMap<>();
+    private final ChannelAttachment<ClientChannelSession> channel = new ChannelAttachment<>(
+            new ChannelAttachment.Binder<>() {
+                @Override
+                public @Nullable ClientChannelSession attach(String channelId) {
+                    return ClientChannelPlaybackManager.getInstance().attach(channelId);
+                }
 
-    private @Nullable String channelId;
-    private @Nullable ClientChannelSession channelSession;
-    private final PlayerHost standbyHost = MediaPlayerHostManager.get().createHost();
-    private boolean powered = true;
+                @Override
+                public void detach(String channelId) {
+                    ClientChannelPlaybackManager.getInstance().detach(channelId);
+                }
+
+                @Override
+                public void detachForPowerOff(String channelId) {
+                    ClientChannelPlaybackManager.getInstance().detachForPowerOff(channelId);
+                }
+            },
+            new ChannelAttachment.Listener<>() {
+                @Override
+                public void beforeRelease(ClientChannelSession session) {
+                    detachPeripheralsFromHost(session.getHost());
+                }
+
+                @Override
+                public void afterAttach(ClientChannelSession session) {
+                    reattachPeripherals();
+                    releaseStandbyHost();
+                }
+
+                @Override
+                public void afterPowerOff() {
+                    attachPeripheralsToStandbyHost();
+                }
+            });
+
+    /** Created on the first power-off that needs it; most TVs never do. */
+    private @Nullable PlayerHost standbyHost;
     private boolean missingHostConfigLogged;
+
+    // Change detection: re-parse NBT and re-apply peripherals only when the
+    // (immutable) custom data instance or the host pose actually changed.
+    private @Nullable CustomData lastCustomData;
+    private @Nullable HostConfig parsedConfig;
+    private double lastX = Double.NaN;
+    private double lastY = Double.NaN;
+    private double lastZ = Double.NaN;
+    private float lastYaw = Float.NaN;
+    private float lastPitch = Float.NaN;
+    private boolean lastInRange;
+    private @Nullable List<WorldUiScreen> worldUiScreensCache;
 
     public EntityPlayerHandle(ItemDisplay display) {
         this.display = display;
     }
 
-    public void tick() {
+    /**
+     * Applies the host display's config. Idle TVs cost a reference comparison
+     * plus five primitive comparisons per tick (and a distance check only when
+     * {@code max_active_range} is set).
+     *
+     * @return true when anything visible to the world UI may have changed
+     */
+    public boolean tick() {
         try {
-            var config = readConfig();
-            syncPowerAndChannel(config.powered(), config.channelId());
-            syncPeripherals(config.masterVolume(), config.peripherals());
+            var customData = MtvHostConfigProbe.customData(display);
+            boolean dataChanged = parsedConfig == null || customData != lastCustomData;
+            if (dataChanged) {
+                parsedConfig = readConfig(customData);
+                lastCustomData = customData;
+            }
+            double x = display.getX();
+            double y = display.getY();
+            double z = display.getZ();
+            float yaw = display.getYRot();
+            float pitch = display.getXRot();
+            boolean poseChanged = x != lastX || y != lastY || z != lastZ || yaw != lastYaw || pitch != lastPitch;
+            var config = parsedConfig;
+            boolean inRange = isWithinActiveRange(config.maxActiveRange());
+            if (!dataChanged && !poseChanged && inRange == lastInRange) {
+                return false;
+            }
+            lastX = x;
+            lastY = y;
+            lastZ = z;
+            lastYaw = yaw;
+            lastPitch = pitch;
+            lastInRange = inRange;
+            worldUiScreensCache = null;
+
+            channel.sync(config.powered() && inRange, config.channelId());
+            if (dataChanged || poseChanged) {
+                syncPeripherals(config.masterVolume(), config.peripherals());
+            }
+            return true;
         } catch (Exception e) {
             LOGGER.warn("Error ticking item display player id={}", display.getId(), e);
+            // Force a full re-evaluation next tick instead of caching a half-applied state.
+            parsedConfig = null;
+            worldUiScreensCache = null;
+            return true;
         }
-    }
-
-    private void syncPowerAndChannel(boolean desiredPowered, @Nullable String desiredChannelId) {
-        if (!desiredPowered) {
-            if (powered && channelId != null) {
-                detachPeripheralsFromCurrentHost();
-                ClientChannelPlaybackManager.getInstance().detachForPowerOff(channelId);
-                channelSession = null;
-                attachPeripheralsToStandbyHost();
-            }
-            powered = false;
-            channelId = desiredChannelId;
-            return;
-        }
-
-        boolean wasPowered = powered;
-        powered = true;
-        if (!wasPowered) {
-            channelId = desiredChannelId;
-            channelSession = ClientChannelPlaybackManager.getInstance().attach(desiredChannelId);
-            reattachPeripherals();
-            return;
-        }
-
-        if ((channelId == null && desiredChannelId == null) || (channelId != null && channelId.equals(desiredChannelId))) {
-            return;
-        }
-        if (channelId != null) {
-            ClientChannelPlaybackManager.getInstance().detach(channelId);
-        }
-        channelId = desiredChannelId;
-        channelSession = ClientChannelPlaybackManager.getInstance().attach(desiredChannelId);
-        reattachPeripherals();
     }
 
     private void syncPeripherals(float masterVolume, List<PeripheralConfig> desiredPeripherals) {
@@ -97,7 +148,7 @@ public class EntityPlayerHandle {
                     display.getId(),
                     display.getUUID(),
                     runtimePeripherals.size(),
-                    channelId
+                    channel.channelId()
             );
         }
 
@@ -143,11 +194,7 @@ public class EntityPlayerHandle {
         }
     }
 
-    private void detachPeripheralsFromCurrentHost() {
-        if (channelSession == null) {
-            return;
-        }
-        var host = channelSession.getHost();
+    private void detachPeripheralsFromHost(PlayerHost host) {
         for (var runtime : runtimePeripherals.values()) {
             switch (runtime) {
                 case ScreenRuntimeHandle screenRuntime -> host.removePeripheral(screenRuntime.screen());
@@ -157,23 +204,49 @@ public class EntityPlayerHandle {
     }
 
     private void attachPeripheralsToStandbyHost() {
+        boolean hasScreen = false;
+        for (var runtime : runtimePeripherals.values()) {
+            if (runtime instanceof ScreenRuntimeHandle) {
+                hasScreen = true;
+                break;
+            }
+        }
+        if (!hasScreen) {
+            return;
+        }
+        if (standbyHost == null) {
+            standbyHost = MediaPlayerHostManager.get().createHost();
+        }
         var standbyHostId = MediaPlayerHostManager.get().getHostId(standbyHost);
         if (standbyHostId == null) {
             return;
         }
         for (var runtime : runtimePeripherals.values()) {
-            switch (runtime) {
-                case ScreenRuntimeHandle screenRuntime -> MediaPlayerHostManager.get().assignPeripheralToHost(standbyHostId, screenRuntime.screen());
-                case SpeakerRuntimeHandle speakerRuntime -> standbyHost.removePeripheral(speakerRuntime.speaker());
+            if (runtime instanceof ScreenRuntimeHandle screenRuntime) {
+                MediaPlayerHostManager.get().assignPeripheralToHost(standbyHostId, screenRuntime.screen());
             }
         }
     }
 
-    private void assignRuntimePeripheral(RuntimePeripheralHandle runtime) {
-        if (channelSession == null) {
+    /**
+     * Drops the idle standby host once the screens moved to a channel host
+     * (assignPeripheralToHost already detached them from it); a later power-off
+     * creates a fresh one on demand.
+     */
+    private void releaseStandbyHost() {
+        if (standbyHost == null) {
             return;
         }
-        var hostId = MediaPlayerHostManager.get().getHostId(channelSession.getHost());
+        MtvHostGuard.requestDestroy(standbyHost);
+        standbyHost = null;
+    }
+
+    private void assignRuntimePeripheral(RuntimePeripheralHandle runtime) {
+        var session = channel.session();
+        if (session == null) {
+            return;
+        }
+        var hostId = MediaPlayerHostManager.get().getHostId(session.getHost());
         if (hostId == null) {
             return;
         }
@@ -274,13 +347,7 @@ public class EntityPlayerHandle {
         );
     }
 
-    private HostConfig readConfig() {
-        var itemStack = display.getSlot(0).get();
-        if (itemStack.isEmpty()) {
-            return HostConfig.DEFAULT;
-        }
-
-        var customData = itemStack.get(DataComponents.CUSTOM_DATA);
+    private HostConfig readConfig(@Nullable CustomData customData) {
         if (customData == null || customData.isEmpty()) {
             if (!missingHostConfigLogged) {
                 LOGGER.info("MTV host display custom data became empty: entityId={}, uuid={}", display.getId(), display.getUUID());
@@ -334,11 +401,10 @@ public class EntityPlayerHandle {
 
         boolean powered = configTag.getBooleanOr("powered", true);
         float maxActiveRange = Math.max(0.0F, configTag.getFloatOr("max_active_range", 0.0F));
-        boolean effectivePowered = powered && isWithinActiveRange(maxActiveRange);
 
         var peripherals = readPeripheralList(configTag.getListOrEmpty("peripherals"));
         float masterVolume = Math.max(0.0F, Math.min(1.0F, configTag.getFloatOr("master_volume", 1.0F)));
-        return new HostConfig(effectivePowered, boundChannelId, masterVolume, maxActiveRange, peripherals);
+        return new HostConfig(powered, boundChannelId, masterVolume, maxActiveRange, peripherals);
     }
 
     private List<PeripheralConfig> readPeripheralList(ListTag peripheralsTag) {
@@ -450,21 +516,24 @@ public class EntityPlayerHandle {
                 display.getUUID(),
                 reason,
                 runtimePeripherals.size(),
-                channelId
+                channel.channelId()
         );
-        standbyHost.clearPeripherals();
-        MediaPlayerHostManager.get().requestDestroy(standbyHost);
-        if (channelId != null) {
-            ClientChannelPlaybackManager.getInstance().detach(channelId);
+        if (standbyHost != null) {
+            standbyHost.clearPeripherals();
+            MtvHostGuard.requestDestroy(standbyHost);
+            standbyHost = null;
         }
-        channelSession = null;
-        channelId = null;
-        powered = true;
+        // Gives back only a reference this handle still holds: a powered-off or
+        // out-of-range TV already returned it and must not detach a second time.
+        channel.release();
         destroyAllRuntimePeripherals();
+        worldUiScreensCache = null;
+        parsedConfig = null;
+        lastCustomData = null;
     }
 
     public @Nullable String getChannelId() {
-        return channelId;
+        return channel.channelId();
     }
 
     /**
@@ -474,9 +543,20 @@ public class EntityPlayerHandle {
      * on the anchor, because the core renderer draws the quad hanging upward
      * from the anchor.  Unpowered screens stay in the list so the MTV renderer
      * can keep drawing the idle background; interaction filters them out.
+     * Cached until the next tick that changes config, pose or power.
      */
     public List<WorldUiScreen> worldUiScreens() {
-        var screens = new java.util.ArrayList<WorldUiScreen>();
+        var cached = worldUiScreensCache;
+        if (cached != null) {
+            return cached;
+        }
+        if (runtimePeripherals.isEmpty()) {
+            worldUiScreensCache = List.of();
+            return worldUiScreensCache;
+        }
+        var screens = new java.util.ArrayList<WorldUiScreen>(runtimePeripherals.size());
+        var channelId = channel.channelId();
+        boolean powered = channel.powered();
         for (var runtime : runtimePeripherals.values()) {
             if (!(runtime instanceof ScreenRuntimeHandle screenRuntime)) {
                 continue;
@@ -500,7 +580,8 @@ public class EntityPlayerHandle {
             screens.add(new WorldUiScreen(display.getUUID(), screenRuntime.id(), channelId, powered, screen,
                     new WorldUiScreenRaycast.Screen(screenRuntime.id(), center, right, up, width, height)));
         }
-        return List.copyOf(screens);
+        worldUiScreensCache = List.copyOf(screens);
+        return worldUiScreensCache;
     }
 
     private void destroyRuntimePeripheral(RuntimePeripheralHandle runtime) {

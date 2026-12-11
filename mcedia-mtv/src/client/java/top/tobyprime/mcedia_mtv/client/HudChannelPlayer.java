@@ -179,6 +179,7 @@ public final class HudChannelPlayer {
 
         LOGGER.info("HUD channel player subscribed: channel={}, hostId={}, screenAttached={}",
                 channelId, resolvedHostId, hudScreen != null);
+        MtvNativeRuntimePrompt.getInstance().onMediaEncountered();
     }
 
     public void unsubscribe() {

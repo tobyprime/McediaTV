@@ -51,4 +51,44 @@ class MtvClientConnectionLifecycleTest {
 
         assertEquals(List.of("hud-cleanup", "session-clear"), events);
     }
+
+    @Test
+    void joinWithoutDisconnectCleansThePreviousServerFirst() {
+        var events = new ArrayList<String>();
+        var lifecycle = new MtvClientConnectionLifecycle(
+                List.of(
+                        new MtvClientConnectionLifecycle.Phase("screens", () -> events.add("screens")),
+                        new MtvClientConnectionLifecycle.Phase("hud", () -> events.add("hud")),
+                        new MtvClientConnectionLifecycle.Phase("sessions", () -> events.add("sessions")),
+                        new MtvClientConnectionLifecycle.Phase("world-ui", () -> events.add("world-ui"))),
+                List.of(new MtvClientConnectionLifecycle.Phase("join-caches", () -> events.add("join-caches"))));
+
+        lifecycle.onJoin();
+        assertEquals(List.of("join-caches"), events);
+
+        events.clear();
+        lifecycle.onJoin(); // proxy server switch: JOIN with no DISCONNECT in between
+        assertEquals(List.of("screens", "hud", "sessions", "world-ui", "join-caches"), events);
+    }
+
+    @Test
+    void disconnectRunsEveryPhaseInOrderAndJoinAfterwardsDoesNotRepeatIt() {
+        var events = new ArrayList<String>();
+        var lifecycle = new MtvClientConnectionLifecycle(
+                List.of(
+                        new MtvClientConnectionLifecycle.Phase("screens", () -> {
+                            events.add("screens");
+                            throw new IllegalStateException("boom");
+                        }),
+                        new MtvClientConnectionLifecycle.Phase("sessions", () -> events.add("sessions"))),
+                List.of());
+
+        lifecycle.onJoin();
+        lifecycle.onDisconnect();
+        assertEquals(List.of("screens", "sessions"), events);
+
+        events.clear();
+        lifecycle.onJoin();
+        assertEquals(List.of(), events);
+    }
 }
