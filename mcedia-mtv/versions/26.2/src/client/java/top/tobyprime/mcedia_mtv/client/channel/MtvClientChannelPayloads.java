@@ -83,26 +83,10 @@ public final class MtvClientChannelPayloads {
     }
 
     private static void onJoin(ClientPacketListener handler, PacketSender sender, Minecraft client) {
-        var lifecycle = new MtvClientConnectionLifecycle(
-                HudChannelPlayer.getInstance()::cleanup,
-                ClientChannelPlaybackManager.getInstance()::clear
-        );
-        lifecycle.onJoin();
-        WorldUiCapabilityState.getInstance().clear();
-        WorldUiPlaylistCache.getInstance().clear();
-        LOGGER.info("Open MTV client channel state: server={}, existing sessions retained for join payloads",
-                client.getCurrentServer() == null ? "singleplayer" : client.getCurrentServer().ip);
+        MtvClientCleanup.onJoin(client);
     }
 
     private static void onDisconnect(ClientPacketListener handler, Minecraft client) {
-        var lifecycle = new MtvClientConnectionLifecycle(
-                HudChannelPlayer.getInstance()::cleanup,
-                ClientChannelPlaybackManager.getInstance()::clear
-        );
-        LOGGER.info("Close MTV client channel state: server={}, cleanup begins",
-                client.getCurrentServer() == null ? "singleplayer" : client.getCurrentServer().ip);
-        lifecycle.onDisconnect();
-        WorldUiCapabilityState.getInstance().clear();
-        WorldUiPlaylistCache.getInstance().clear();
+        MtvClientCleanup.onDisconnect(client);
     }
 }

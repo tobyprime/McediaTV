@@ -121,6 +121,17 @@ public final class WorldUiInteractionState {
         activeDrag = Drag.NONE;
     }
 
+    /** Abandons an in-progress drag without sending its final value (input was interrupted). */
+    public void cancelDrag() {
+        activeDrag = Drag.NONE;
+    }
+
+    /** Drops the expanded target without an unwatch packet, for connection teardown. */
+    public void reset() {
+        expandedTarget = null;
+        activeDrag = Drag.NONE;
+    }
+
     private void toggle(Target target) {
         if (sameScreen(target, expandedTarget)) {
             collapse();

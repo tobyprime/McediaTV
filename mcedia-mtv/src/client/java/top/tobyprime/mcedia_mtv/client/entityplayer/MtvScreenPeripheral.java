@@ -17,6 +17,7 @@ import top.tobyprime.mcedia_core.client.player.PeripheralType;
 import top.tobyprime.mcedia_core.client.player.PlayerHost;
 import top.tobyprime.mcedia_core.client.player.ScreenPeripheral.ScreenFillMode;
 import top.tobyprime.mcedia_core.client.renderer.MediaTextureImpl;
+import top.tobyprime.mcedia_mtv.client.channel.MtvHostGuard;
 
 /**
  * MTV-owned world screen peripheral.  Carries the same geometry and playback
@@ -110,11 +111,18 @@ public final class MtvScreenPeripheral implements MediaPlayerPeripheral, AutoClo
     }
 
     public @Nullable MediaTextureImpl getTexture() {
-        if (host == null) {
+        var current = host;
+        if (closed || current == null || MtvHostGuard.isClosing(current)) {
             return null;
         }
-        var texture = host.getTexture();
-        return texture instanceof MediaTextureImpl impl ? impl : null;
+        try {
+            var texture = current.getTexture();
+            return texture instanceof MediaTextureImpl impl ? impl : null;
+        } catch (IllegalStateException e) {
+            // Core throws while a destroy is pending (e.g. hosts torn down by core itself on
+            // disconnect); the frame simply draws the idle background instead of crashing.
+            return null;
+        }
     }
 
     public PlayerScreenDanmakuSession getDanmakuSession() {

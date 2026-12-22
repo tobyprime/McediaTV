@@ -377,7 +377,7 @@ jobs:
             echo "Collected: $jar"
             cp "$jar" release-assets/
           done
-          find artifacts/native -type f \( -name '*.zip' -o -name 'SHA256SUMS' \) -exec cp {} release-assets/ \;
+          find artifacts/native -type f \( -name '*.zip' -o -name 'SHA256SUMS*' \) -exec cp {} release-assets/ \;
           echo "---"
           ls -lh release-assets/
 

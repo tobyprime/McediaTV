@@ -8,7 +8,6 @@ import top.tobyprime.mcedia_mtv.client.metadata.MtvCoverTextureRegistry;
 import top.tobyprime.mcedia_mtv.client.metadata.MtvMediaCover;
 import top.tobyprime.mcedia_mtv.client.metadata.MtvMediaCoverCache;
 
-import java.io.ByteArrayInputStream;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -40,12 +39,27 @@ final class MtvWorldUiCoverTextures {
         Identifier existing = TEXTURES.get(cover.url());
         if (existing != null) return existing;
         if (!Minecraft.getInstance().isSameThread()) return null;
-        try (var input = new ByteArrayInputStream(cover.bytes())) {
-            NativeImage image = NativeImage.read(input);
+        if (cover.width() <= 0 || cover.height() <= 0 || cover.byteSize() < cover.width() * cover.height() * 4) {
+            return null;
+        }
+        try {
+            // Pixels were decoded off-thread (stb_image, no AWT); only the upload happens here.
+            NativeImage image = new NativeImage(cover.width(), cover.height(), false);
+            DynamicTexture texture;
+            try {
+                for (int y = 0; y < cover.height(); y++) {
+                    for (int x = 0; x < cover.width(); x++) {
+                        image.setPixelABGR(x, y, cover.abgrAt(x, y));
+                    }
+                }
+                texture = new DynamicTexture(() -> "mtv-world-ui-cover", image);
+            } catch (RuntimeException e) {
+                image.close();
+                throw e;
+            }
             Identifier textureId = Identifier.fromNamespaceAndPath("mcedia_mtv",
                     "dynamic/world_ui_cover_" + NEXT_ID.incrementAndGet());
-            Minecraft.getInstance().getTextureManager().register(textureId,
-                    new DynamicTexture(() -> "mtv-world-ui-cover", image));
+            Minecraft.getInstance().getTextureManager().register(textureId, texture);
             TEXTURES.put(cover.url(), textureId);
             return textureId;
         } catch (Exception e) {

@@ -7,6 +7,7 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
 import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.Vec3;
@@ -17,6 +18,7 @@ import top.tobyprime.mcedia.api.player.MediaPlay;
 import top.tobyprime.mcedia.api.player.PlaybackState;
 import top.tobyprime.mcedia_core.client.renderer.McediaRenderTypes;
 import top.tobyprime.mcedia_core.client.renderer.PlayerScreenEntityRenderer;
+import top.tobyprime.mcedia_mtv.client.MtvClientHooks;
 import top.tobyprime.mcedia_mtv.client.channel.ClientChannelPlaybackManager;
 import top.tobyprime.mcedia_mtv.client.channel.ClientChannelPlaybackSnapshot;
 import top.tobyprime.mcedia_mtv.client.channel.worldui.WorldUiPlaylistCache;
@@ -101,8 +103,14 @@ public final class WorldUiRenderer {
     /** Draws the control UI for one screen.  The video layer must already be submitted by the version shim. */
     public static void drawControls(SubmitNodeCollector collector, PoseStack pose, Vec3 camera,
                                     EntityPlayerHandle.WorldUiScreen screen) {
-        var snapshot = ClientChannelPlaybackManager.getInstance().snapshot(screen.channelId());
-        var target = new WorldUiInteractionState.Target(screen.mtvUuid(), screen.screenId(), screen.channelId(), snapshot.revision());
+        // Cheapest rejections first: nothing hovered/expanded (the common idle case), an
+        // unbound screen (Target rejects a blank channel id) or another mod hiding the UI.
+        if (!PRESENTATION.hasActiveUi()) return;
+        String channelId = screen.channelId();
+        if (channelId == null || channelId.isBlank()) return;
+        if (MtvClientHooks.isWorldUiRenderSuppressed()) return;
+        var snapshot = ClientChannelPlaybackManager.getInstance().snapshot(channelId);
+        var target = new WorldUiInteractionState.Target(screen.mtvUuid(), screen.screenId(), channelId, Math.max(0L, snapshot.revision()));
         if (!PRESENTATION.shouldRender(target)) return;
         WorldUiScreenRaycast.Screen plane = screen.plane();
         // The whole UI is drawn in the screen's local frame: translate to the camera-relative
@@ -384,10 +392,11 @@ public final class WorldUiRenderer {
     private static void drawText(SubmitNodeCollector collector, PoseStack pose, Vec3 camera, WorldUiScreenRaycast.Screen screen,
                                  String value, float u, float v, float scale, int color) {
         if (value == null || value.isBlank()) return;
-        Vector3f origin = point(screen, u, v, 0.006F);
+        Frame frame = frame(screen);
+        float lx = frame.x(u, v, 0.006F), ly = frame.y(u, v, 0.006F), lz = frame.z(u, v, 0.006F);
         pose.pushPose();
-        pose.translate(origin.x, origin.y, origin.z);
-        pose.rotate(textRotation(screen));
+        pose.translate(lx, ly, lz);
+        pose.rotate(frame.textRotation);
         float poseScale = textScale(screen, scale);
         pose.scale(poseScale, poseScale, poseScale);
         // order(1) is required for world text: without it the batch is drawn under
@@ -427,13 +436,6 @@ public final class WorldUiRenderer {
     }
 
     private record TextExtent(float widthU, float heightV) { }
-
-    private static Quaternionf textRotation(WorldUiScreenRaycast.Screen screen) {
-        Vector3f x = new Vector3f(screen.right()).normalize();
-        Vector3f y = new Vector3f(screen.up()).negate().normalize();
-        Vector3f z = new Vector3f(x).cross(y).normalize();
-        return new Quaternionf().setFromNormalized(new Matrix3f().set(x, y, z));
-    }
 
     private static String truncate(String value, int maxChars) {
         if (value == null) return "";
@@ -501,22 +503,32 @@ public final class WorldUiRenderer {
         return (brightness << 20) | (brightness << 4);
     }
 
-    /** Localized playback status overlay, replacing core's built-in Chinese text. */
+    /**
+     * Localized playback status overlay, replacing core's built-in Chinese text. Cached per
+     * {@link Language} instance, which Minecraft replaces on every language/resource reload,
+     * so switching language refreshes the overlay instead of keeping the old strings.
+     */
     private static final java.util.EnumMap<PlaybackState, String> STATUS_TEXT = new java.util.EnumMap<>(PlaybackState.class);
+    private static Language statusLanguage;
 
     private static String localizedStatus(PlaybackState state) {
         if (state == null) {
             return null;
+        }
+        Language language = Language.getInstance();
+        if (language != statusLanguage) {
+            STATUS_TEXT.clear();
+            statusLanguage = language;
         }
         String cached = STATUS_TEXT.get(state);
         if (cached != null) {
             return cached;
         }
         String resolved = switch (state) {
-            case LOADING -> Component.translatable("mcedia_mtv.status.loading").getString();
-            case PAUSED -> Component.translatable("mcedia_mtv.status.paused").getString();
-            case ENDED -> Component.translatable("mcedia_mtv.status.ended").getString();
-            case ERROR -> Component.translatable("mcedia_mtv.status.error").getString();
+            case LOADING -> language.getOrDefault("mcedia_mtv.status.loading");
+            case PAUSED -> language.getOrDefault("mcedia_mtv.status.paused");
+            case ENDED -> language.getOrDefault("mcedia_mtv.status.ended");
+            case ERROR -> language.getOrDefault("mcedia_mtv.status.error");
             default -> null;
         };
         if (resolved != null) {
@@ -559,32 +571,78 @@ public final class WorldUiRenderer {
 
     private static void texturedQuadColor(SubmitNodeCollector collector, PoseStack poseStack, Vec3 camera, WorldUiScreenRaycast.Screen screen,
                                           Identifier textureId, float left, float bottom, float right, float top, int color, float z) {
-        // point()'s v grows downward on screen, so the "bottom" edge (a, b) is visually
+        // The frame's v grows downward on screen, so the "bottom" edge (a, b) is visually
         // the upper edge. Map the texture's top row (v=0) there, otherwise every texture
-        // (icons, covers) renders vertically flipped.
-        Vector3f a = point(screen, left, bottom, z), b = point(screen, right, bottom, z), c = point(screen, right, top, z), d = point(screen, left, top, z);
+        // (icons, covers) renders vertically flipped. Corners are resolved to plain floats
+        // up front so a quad costs one captured lambda instead of eight temporary vectors.
+        Frame frame = frame(screen);
+        float ax = frame.x(left, bottom, z), ay = frame.y(left, bottom, z), az = frame.z(left, bottom, z);
+        float bx = frame.x(right, bottom, z), by = frame.y(right, bottom, z), bz = frame.z(right, bottom, z);
+        float cx = frame.x(right, top, z), cy = frame.y(right, top, z), cz = frame.z(right, top, z);
+        float dx = frame.x(left, top, z), dy = frame.y(left, top, z), dz = frame.z(left, top, z);
         // Submitted at order(1) so the controls paint after the order(0) video layer
         // regardless of distance sorting. Vertices are local to the plane centre, which
         // drawControls already translated into camera space, so no camera subtraction here.
         collector.order(1).submitCustomGeometry(poseStack, McediaRenderTypes.entityTranslucentUnlit(textureId), (pose, vertex) -> {
-            uiVertex(vertex, pose, a.x, a.y, a.z, color, 0F, 0F);
-            uiVertex(vertex, pose, b.x, b.y, b.z, color, 1F, 0F);
-            uiVertex(vertex, pose, c.x, c.y, c.z, color, 1F, 1F);
-            uiVertex(vertex, pose, d.x, d.y, d.z, color, 0F, 1F);
+            uiVertex(vertex, pose, ax, ay, az, color, 0F, 0F);
+            uiVertex(vertex, pose, bx, by, bz, color, 1F, 0F);
+            uiVertex(vertex, pose, cx, cy, cz, color, 1F, 1F);
+            uiVertex(vertex, pose, dx, dy, dz, color, 0F, 1F);
         });
     }
 
-    private static Vector3f point(WorldUiScreenRaycast.Screen screen, float u, float v) {
-        return point(screen, u, v, 0.002F);
+    /** Reused per-screen basis; world UI drawing only ever happens on the render thread. */
+    private static final Frame FRAME = new Frame();
+
+    private static Frame frame(WorldUiScreenRaycast.Screen screen) {
+        if (FRAME.screen != screen) {
+            FRAME.set(screen);
+        }
+        return FRAME;
     }
 
-    private static Vector3f point(WorldUiScreenRaycast.Screen screen, float u, float v, float z) {
-        // Local coordinate relative to the plane centre; drawControls has already translated
-        // the pose there. Offset toward the viewer (right × up is the video front face) so
-        // controls sort in front of the translucent video quad. Distinct z layers keep
-        // overlapping UI elements from z-fighting.
-        var normal = new Vector3f(screen.right()).cross(screen.up()).normalize().mul(z);
-        return new Vector3f().fma((u - .5F) * screen.width(), screen.right()).fma((.5F - v) * screen.height(), screen.up()).add(normal);
+    /**
+     * Local coordinates relative to the plane centre; drawControls has already translated
+     * the pose there. Points are offset toward the viewer (right × up is the video front
+     * face) so controls sort in front of the translucent video quad; distinct z layers keep
+     * overlapping UI elements from z-fighting.
+     */
+    private static final class Frame {
+        private final Quaternionf textRotation = new Quaternionf();
+        private final Matrix3f basis = new Matrix3f();
+        private final Vector3f axisX = new Vector3f();
+        private final Vector3f axisY = new Vector3f();
+        private final Vector3f axisZ = new Vector3f();
+        private WorldUiScreenRaycast.Screen screen;
+        private float rx, ry, rz, ux, uy, uz, nx, ny, nz, width, height;
+
+        private void set(WorldUiScreenRaycast.Screen next) {
+            screen = next;
+            var right = next.right();
+            var up = next.up();
+            rx = right.x(); ry = right.y(); rz = right.z();
+            ux = up.x(); uy = up.y(); uz = up.z();
+            width = next.width();
+            height = next.height();
+            axisZ.set(right).cross(up).normalize();
+            nx = axisZ.x; ny = axisZ.y; nz = axisZ.z;
+            axisX.set(right).normalize();
+            axisY.set(up).negate().normalize();
+            axisZ.set(axisX).cross(axisY).normalize();
+            textRotation.setFromNormalized(basis.set(axisX, axisY, axisZ));
+        }
+
+        private float x(float u, float v, float z) {
+            return (u - .5F) * width * rx + (.5F - v) * height * ux + nx * z;
+        }
+
+        private float y(float u, float v, float z) {
+            return (u - .5F) * width * ry + (.5F - v) * height * uy + ny * z;
+        }
+
+        private float z(float u, float v, float z) {
+            return (u - .5F) * width * rz + (.5F - v) * height * uz + nz * z;
+        }
     }
 
     /** Like {@link #quad} but on a dedicated z layer to avoid z-fighting with lower UI. */

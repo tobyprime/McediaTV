@@ -17,7 +17,6 @@ import top.tobyprime.mcedia_mtv.client.channel.worldui.MtvWorldUiControlResultPa
 import top.tobyprime.mcedia_mtv.client.channel.worldui.WorldUiControlSender;
 import top.tobyprime.mcedia_mtv.client.channel.worldui.MtvWorldUiWatchPayload;
 import top.tobyprime.mcedia_mtv.client.channel.worldui.MtvWorldUiUnwatchPayload;
-import top.tobyprime.mcedia_mtv.client.worldui.MtvWorldUiRenderResources;
 import top.tobyprime.mcedia_mtv.client.channel.worldui.WorldUiPlaylistCache;
 import top.tobyprime.mcedia_mtv.client.channel.worldui.MtvWorldUiControlStatePayload;
 import top.tobyprime.mcedia_mtv.client.channel.worldui.WorldUiControlStateCache;
@@ -88,32 +87,10 @@ public final class MtvClientChannelPayloads {
     }
 
     private static void onJoin(ClientPacketListener handler, PacketSender sender, Minecraft client) {
-        var lifecycle = new MtvClientConnectionLifecycle(
-                HudChannelPlayer.getInstance()::cleanup,
-                ClientChannelPlaybackManager.getInstance()::clear
-        );
-        lifecycle.onJoin();
-        WorldUiCapabilityState.getInstance().clear();
-        WorldUiControlSender.getInstance().clearResult();
-        WorldUiPlaylistCache.getInstance().clear();
-        MtvWorldUiRenderResources.getInstance().clear();
-        WorldUiControlStateCache.getInstance().clear();
-        LOGGER.info("Open MTV client channel state: server={}, existing sessions retained for join payloads",
-                client.getCurrentServer() == null ? "singleplayer" : client.getCurrentServer().ip);
+        MtvClientCleanup.onJoin(client);
     }
 
     private static void onDisconnect(ClientPacketListener handler, Minecraft client) {
-        var lifecycle = new MtvClientConnectionLifecycle(
-                HudChannelPlayer.getInstance()::cleanup,
-                ClientChannelPlaybackManager.getInstance()::clear
-        );
-        LOGGER.info("Close MTV client channel state: server={}",
-                client.getCurrentServer() == null ? "singleplayer" : client.getCurrentServer().ip);
-        lifecycle.onDisconnect();
-        WorldUiCapabilityState.getInstance().clear();
-        WorldUiControlSender.getInstance().clearResult();
-        WorldUiPlaylistCache.getInstance().clear();
-        MtvWorldUiRenderResources.getInstance().clear();
-        WorldUiControlStateCache.getInstance().clear();
+        MtvClientCleanup.onDisconnect(client);
     }
 }

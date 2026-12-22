@@ -5,6 +5,8 @@ import top.tobyprime.mcedia.api.media.Media;
 import top.tobyprime.mcedia.api.media.MediaInfo;
 import top.tobyprime.mcedia.api.media.MediaPlayInfo;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -51,6 +53,20 @@ class MtvMediaMetadataCacheTest {
         assertEquals(MtvMediaMetadata.Status.FAILED, result.status());
         assertTrue(result.errorReason().contains("unsupported"));
         assertEquals(result, repeated);
+    }
+
+    @Test
+    void cachedMetadataRequestsItsCoverAgainAfterTheCoverCacheWasCleared() {
+        var prefetches = new ArrayList<String>();
+        var cache = new MtvMediaMetadataCache(4, DIRECT_EXECUTOR,
+                url -> media(new MediaInfo("Title", "Artist", "https://img.test/cover", "test", Map.of())),
+                prefetches::add);
+
+        cache.resolveAsync("https://example.test/media").join();
+        // Disconnect clears covers but keeps metadata; the next snapshot must re-request the cover.
+        cache.resolveAsync("https://example.test/media").join();
+
+        assertEquals(List.of("https://img.test/cover", "https://img.test/cover"), prefetches);
     }
 
     @Test

@@ -39,6 +39,13 @@ public final class MtvAddMediaScreen extends Screen {
         input.setFocused(true);
     }
     private Button addButton(int x, int y, String labelKey, WorldUiAddMediaModel.AddMode mode) { return addRenderableWidget(Button.builder(Component.translatable(labelKey), button -> model.confirm(target, WorldUiControlSender.getInstance(), mode)).bounds(x, y, 104, 20).build()); }
+    @Override
+    public void removed() {
+        // Stop the debounced URL resolution and drop late resolver callbacks once closed.
+        model.close();
+        super.removed();
+    }
+
     @Override public void tick() {
         super.tick(); boolean enabled = model.canConfirm(); if (prepend != null) { prepend.active = enabled; insertNext.active = enabled; append.active = enabled; playNow.active = enabled; }
         if (addCollection != null) { addCollection.visible = model.collection() != null; addCollection.active = model.canConfirmCollection(); }

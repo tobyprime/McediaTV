@@ -4,6 +4,7 @@ import net.minecraft.client.Minecraft;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import top.tobyprime.mcedia.api.config.DecoderConfiguration;
+import top.tobyprime.mcedia.api.player.MediaPlay;
 import top.tobyprime.mcedia.api.resolver.MediaResolvers;
 import top.tobyprime.mcedia.player.core.SingleMediaPlayer;
 import top.tobyprime.mcedia_core.client.player.MediaPlayerHostManager;
@@ -27,6 +28,8 @@ public final class ClientChannelSession {
     private boolean forceResyncRequested;
     private boolean lastDecoderSuspended;
     private long failedResolverStateRevision = -1L;
+    /** Load completions are applied on the client thread only while their generation is current. */
+    private final AsyncGeneration loads = new AsyncGeneration(runnable -> Minecraft.getInstance().execute(runnable));
 
     public ClientChannelSession(String channelId) {
         this.channelId = channelId;
@@ -96,6 +99,7 @@ public final class ClientChannelSession {
     }
 
     public void suspend() {
+        loads.invalidate();
         snapshot = ClientChannelPlaybackSnapshot.EMPTY;
         playingUrl = null;
         loadingMedia = false;
@@ -112,7 +116,12 @@ public final class ClientChannelSession {
         LOGGER.info("Destroying MTV channel session: channel={}, attachments={}, hasMedia={}",
                 channelId, attachments, snapshot.hasMedia());
         suspend();
-        MediaPlayerHostManager.get().requestDestroy(host);
+        loads.destroy();
+        MtvHostGuard.requestDestroy(host);
+    }
+
+    public boolean isDestroyed() {
+        return loads.isDestroyed();
     }
 
     private void stopMediaIfIdle() {
@@ -120,6 +129,7 @@ public final class ClientChannelSession {
             return;
         }
         LOGGER.debug("Stop MTV media because channel has no active snapshot: channel={}, playingUrl={}", channelId, playingUrl);
+        loads.invalidate();
         playingUrl = null;
         loadingMedia = false;
         errorMedia = false;
@@ -182,35 +192,44 @@ public final class ClientChannelSession {
             return;
         }
         long resolverStateRevision = MediaResolvers.getStateRevision();
+        long generation = loads.next();
         try {
+            // Completions arrive on decoder/resolver threads; AsyncGeneration hops them back to
+            // the client thread and drops them if a newer load, a stop or destroy superseded them.
             singlePlayer.playAsync(() -> MediaResolvers.resolve(snapshot.mediaUrl()))
-                    .thenAccept(mediaPlay -> {
-                        loadingMedia = false;
-                        errorMedia = false;
-                        failedResolverStateRevision = -1L;
-                        long target = computeTargetPositionUs(snapshot);
-                        var duration = mediaPlay.getDuration();
-                        long seekTarget = duration > 0 ? Math.min(target, duration) : target;
-                        singlePlayer.seekAsync(seekTarget);
-                        singlePlayer.setSpeed(snapshot.speed());
-                        singlePlayer.setPaused(snapshot.paused());
-                        sendHeartbeat(snapshot, System.currentTimeMillis());
-                    })
-                    .exceptionally(throwable -> {
-                        loadingMedia = false;
-                        errorMedia = true;
-                        failedResolverStateRevision = resolverStateRevision;
-                        LOGGER.error("Failed to load media from channel: {}", snapshot.mediaUrl(), throwable);
-                        sendHeartbeat(snapshot, System.currentTimeMillis());
-                        return null;
-                    });
+                    .whenComplete(loads.deliver(generation, (mediaPlay, throwable) -> {
+                        if (throwable == null && mediaPlay != null) {
+                            onMediaLoaded(singlePlayer, snapshot, mediaPlay);
+                        } else {
+                            onMediaLoadFailed(snapshot, resolverStateRevision, throwable);
+                        }
+                    }));
         } catch (Exception e) {
-            loadingMedia = false;
-            errorMedia = true;
-            failedResolverStateRevision = resolverStateRevision;
-            LOGGER.error("Failed to start media load from channel: {}", snapshot.mediaUrl(), e);
-            sendHeartbeat(snapshot, System.currentTimeMillis());
+            onMediaLoadFailed(snapshot, resolverStateRevision, e);
         }
+    }
+
+    private void onMediaLoaded(SingleMediaPlayer singlePlayer, ClientChannelPlaybackSnapshot loadedSnapshot, MediaPlay mediaPlay) {
+        loadingMedia = false;
+        errorMedia = false;
+        failedResolverStateRevision = -1L;
+        // Seek against the newest snapshot: the server may have moved on while resolving.
+        var latest = snapshot.mediaUrl().equals(loadedSnapshot.mediaUrl()) ? snapshot : loadedSnapshot;
+        long target = computeTargetPositionUs(latest);
+        var duration = mediaPlay.getDuration();
+        long seekTarget = duration > 0 ? Math.min(target, duration) : target;
+        singlePlayer.seekAsync(seekTarget);
+        singlePlayer.setSpeed(latest.speed());
+        singlePlayer.setPaused(latest.paused());
+        sendHeartbeat(latest, System.currentTimeMillis());
+    }
+
+    private void onMediaLoadFailed(ClientChannelPlaybackSnapshot failedSnapshot, long resolverStateRevision, Throwable throwable) {
+        loadingMedia = false;
+        errorMedia = true;
+        failedResolverStateRevision = resolverStateRevision;
+        LOGGER.error("Failed to load media from channel: {}", failedSnapshot.mediaUrl(), throwable);
+        sendHeartbeat(failedSnapshot, System.currentTimeMillis());
     }
 
     private long computeTargetPositionUs(ClientChannelPlaybackSnapshot snapshot) {
@@ -241,7 +260,7 @@ public final class ClientChannelSession {
         }
         var media = singlePlayer.getMedia();
         long resolvedDurationUs = 0L;
-        boolean suspended = isDecoderSuspended(singlePlayer);
+        boolean suspended = host.isDecoderSuspended();
         if (lastDecoderSuspended && !suspended) {
             forceResyncRequested = true;
         }
@@ -277,15 +296,6 @@ public final class ClientChannelSession {
         var player = host.getPlayer();
         if (player instanceof SingleMediaPlayer singlePlayer) {
             singlePlayer.close();
-        }
-    }
-
-    private boolean isDecoderSuspended(SingleMediaPlayer singlePlayer) {
-        try {
-            Object result = singlePlayer.getClass().getMethod("isDecoderSuspended").invoke(singlePlayer);
-            return result instanceof Boolean value && value;
-        } catch (ReflectiveOperationException ignored) {
-            return false;
         }
     }
 
